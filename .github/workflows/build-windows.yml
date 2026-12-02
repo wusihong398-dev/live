@@ -34,8 +34,9 @@ jobs:
           $source = Join-Path $env:GITHUB_WORKSPACE "upstream-source"
           $destination = $env:GITHUB_WORKSPACE
           & robocopy $source $destination /E /XD (Join-Path $source ".git") /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP
-          if ($LASTEXITCODE -ge 8) {
-            throw "Source import failed; robocopy exit code: $LASTEXITCODE"
+          $copyExit = $LASTEXITCODE
+          if ($copyExit -ge 8) {
+            throw "Source import failed; robocopy exit code: $copyExit"
           }
           Remove-Item -LiteralPath $source -Recurse -Force
           $gitignore = Join-Path $destination ".gitignore"
@@ -45,6 +46,7 @@ jobs:
               Add-Content -LiteralPath $gitignore -Value "`n!pnpm-lock.yaml"
             }
           }
+          exit 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
