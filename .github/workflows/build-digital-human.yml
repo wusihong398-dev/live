@@ -1,0 +1,188 @@
+name: Build TUT Digital Human Live EXE
+
+on:
+  push:
+    branches:
+      - digital-human-live-build
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: digital-human-live-exe
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    name: Windows x64 PyInstaller build
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout build branch
+        uses: actions/checkout@v4
+
+      - name: Checkout exact uploaded source snapshot
+        uses: actions/checkout@v4
+        with:
+          repository: H1nk5/digital-human-live
+          ref: 3453854bcafd74e498f215a9a6fff10569bdcd00
+          path: source
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: source/requirements.txt
+
+      - name: Prepare source and Windows launcher
+        shell: pwsh
+        working-directory: source
+        run: |
+          @'
+          from pathlib import Path
+
+          def replace_once(path: str, old: str, new: str) -> None:
+              p = Path(path)
+              text = p.read_text(encoding="utf-8")
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one patch target, found {count}")
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+          replace_once(
+              "llm/chat.py",
+              "self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)",
+              "self.client = AsyncOpenAI(api_key=api_key, base_url=base_url) if api_key.strip() else None",
+          )
+          replace_once(
+              "llm/chat.py",
+              '        """发送消息并获取回复"""\n        # 构建用户消息',
+              '        """发送消息并获取回复"""\n        if self.client is None:\n            return "请先关闭软件，并在同目录 config.yaml 中填写 llm.api_key，然后重新启动。"\n        # 构建用户消息',
+          )
+          replace_once(
+              "llm/chat.py",
+              '        """单次调用，不保存历史"""\n        messages = [',
+              '        """单次调用，不保存历史"""\n        if self.client is None:\n            return ""\n        messages = [',
+          )
+          replace_once(
+              "main.py",
+              '        if args.interactive or not config.get("live", {}).get("room_id"):\n            # 交互模式\n            await interactive_mode(live)',
+              '        if args.interactive or not config.get("live", {}).get("room_id"):\n            # 交互模式需要显式置位运行状态，否则循环会立即退出。\n            live._running = True\n            live._start_time = time.time()\n            await interactive_mode(live)',
+          )
+
+          launcher = r'''"""Windows EXE launcher."""
+          import asyncio
+          import os
+          import shutil
+          import sys
+          from pathlib import Path
+
+          def app_directory():
+              return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+
+          def bundle_directory():
+              return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+          def copy_default(relative_path):
+              source = bundle_directory() / relative_path
+              destination = app_directory() / relative_path
+              if destination.exists() or not source.exists():
+                  return
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              if source.is_dir():
+                  shutil.copytree(source, destination, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(source, destination)
+
+          def run():
+              os.chdir(app_directory())
+              copy_default("config.yaml")
+              copy_default("assets/avatar.png")
+              os.environ["PATH"] = str(bundle_directory()) + os.pathsep + os.environ.get("PATH", "")
+              print("=" * 58)
+              print("  TUT 数字人直播 · Windows x64")
+              print("  首次运行请编辑同目录 config.yaml，填写模型 API Key、直播间和推流参数。")
+              print("  MuseTalk 需要另行部署模型及权重；未安装时回退到静态头像模式。")
+              print("=" * 58)
+              from main import main
+              asyncio.run(main())
+
+          if __name__ == "__main__":
+              run()
+          '''
+          Path("launcher.py").write_text(launcher, encoding="utf-8")
+
+          runtime_hook = '''import os
+          import sys
+          if getattr(sys, "frozen", False):
+              bundle_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+              os.environ["PATH"] = bundle_dir + os.pathsep + os.environ.get("PATH", "")
+          '''
+          Path("rthook_ffmpeg.py").write_text(runtime_hook, encoding="utf-8")
+          '@ | Set-Content -Path prepare_for_build.py -Encoding utf8
+          python prepare_for_build.py
+          python -m compileall -q .
+
+      - name: Install dependencies and packager
+        shell: pwsh
+        working-directory: source
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.17.0 "imageio-ffmpeg>=0.6.0"
+
+      - name: Bundle FFmpeg
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if (-not (Test-Path -LiteralPath $ffmpeg)) { throw "Bundled FFmpeg executable not found: $ffmpeg" }
+          Copy-Item -LiteralPath $ffmpeg -Destination ".\ffmpeg.exe" -Force
+
+      - name: Build one-file Windows EXE
+        shell: pwsh
+        working-directory: source
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --console --name "TUT数字人直播" --runtime-hook "rthook_ffmpeg.py" --add-data "config.yaml;." --add-data "assets;assets" --add-binary "ffmpeg.exe;." --collect-all edge_tts --collect-all openai --collect-all aiohttp --collect-all websockets --collect-all yaml --collect-all certifi --collect-all httpx --collect-all httpcore --hidden-import "barrage.douyin" --hidden-import "human.musetalk_human" --hidden-import "llm.chat" --hidden-import "scripts.manager" --hidden-import "stream.rtmp" --hidden-import "tts.edge_tts" launcher.py
+          $exe = Get-Item -LiteralPath ".\dist\TUT数字人直播.exe"
+          if (-not $exe -or $exe.Length -lt 1000000) { throw "EXE missing or unexpectedly small." }
+          & $exe.FullName --help
+          if ($LASTEXITCODE -ne 0) { throw "EXE smoke test (--help) failed." }
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Set-Content -LiteralPath ".\dist\SHA256SUMS.txt" -Encoding ascii
+          Write-Host "Built $($exe.FullName) ($($exe.Length) bytes)"
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TUT-Digital-Human-Live-Windows-x64
+          path: |
+            source/dist/TUT数字人直播.exe
+            source/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: digital-human-live-v0.1.0-build-${{ github.run_number }}
+          name: TUT 数字人直播 Windows x64（构建 ${{ github.run_number }}）
+          target_commitish: digital-human-live-build
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          body: |
+            Windows x64 one-file EXE built from the uploaded Digital Human Live source snapshot.
+
+            Upstream: H1nk5/digital-human-live
+            Pinned source commit: 3453854bcafd74e498f215a9a6fff10569bdcd00
+
+            This is a console-based prototype. The uploaded source does not include MuseTalk model weights, and its Douyin WebSocket/protobuf implementation is incomplete. Configure config.yaml before use.
+          files: |
+            source/dist/TUT数字人直播.exe
+            source/dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
