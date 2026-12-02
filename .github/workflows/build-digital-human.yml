@@ -99,6 +99,11 @@ jobs:
                   shutil.copy2(source, destination)
 
           def run():
+              for stream in (sys.stdout, sys.stderr):
+                  try:
+                      stream.reconfigure(encoding="utf-8", errors="replace")
+                  except Exception:
+                      pass
               os.chdir(app_directory())
               copy_default("config.yaml")
               copy_default("assets/avatar.png")
