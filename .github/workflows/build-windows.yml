@@ -92,7 +92,7 @@ jobs:
           git add -A
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
-            git commit -m "build: import oba-live-tool 1.6.3 source and lockfile"
+            git commit -m "build: import oba-live-tool 1.6.3 source and lockfile [skip ci]"
             git push origin HEAD:main
           } else {
             Write-Host "No source changes to commit."
